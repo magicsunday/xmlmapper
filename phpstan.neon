@@ -22,3 +22,10 @@ parameters:
         -
             identifier: missingType.checkedException
             path: %currentWorkingDirectory%/tests/*
+        # Newer releases of symfony/type-info make Type generic over the value type. These signatures take any
+        # type and the house rule leaves no argument to name, older releases are not generic and report nothing.
+        -
+            identifier: missingType.generics
+            message: '#generic class Symfony\\Component\\TypeInfo\\Type #'
+            path: %currentWorkingDirectory%/src/XmlEncoder.php
+            reportUnmatched: false
