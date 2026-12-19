@@ -132,3 +132,39 @@ and the value a type converter returns. Nothing is stripped or replaced.
 The message names the property path in the notation of `CircularReferenceException`,
 for example `Book.title`. For a character it also gives the bytes of the character and
 its byte offset within the value.
+
+## Decoding XML
+
+Construct `XmlDecoder` with the same `PropertyInfoExtractor` and optional
+`PropertyNameConverterInterface` used by the encoder:
+
+```php
+use MagicSunday\XmlDecoder;
+
+$decoder = new XmlDecoder($propertyInfoExtractor, $nameConverter);
+$book = $decoder->decode($xml, Book::class);
+```
+
+The target is a concrete `XmlSerializable` class selected by the caller.
+The decoder matches the XML names produced by the converter, including
+the root name. Attribute, node-value, CDATA and ignore markers keep their
+meaning. It invokes the normal constructor with matching named fields
+and then sets remaining mapped properties. Readonly properties must be
+initialized from the constructor.
+
+- PHP strings, integers, finite floats and booleans are supported.
+  Declared nested XML objects work recursively. Typed array or iterable
+  properties read matching children into an ordered PHP list, even when
+  there is only one matching child. The encoder does not write array keys.
+- Missing fields keep constructor or property defaults. An uninitialized
+  required field is an error. XML does not distinguish an absent field,
+  an omitted null or an empty collection in this encoding. A plain empty
+  element supplies an empty string for a non-nullable text-marker field.
+- Unknown attributes and children, repeated scalar fields, malformed
+  numbers and unsupported type declarations fail with
+  `XmlDecodingException`. Explicitly ignored properties are not set.
+  Namespaces, ambiguous unions, and inverses for custom encoder closures
+  are not supported by this initial API.
+- Malformed XML and documents containing a document type declaration
+  are refused. The decoder does not load external resources or perform
+  entity substitution.

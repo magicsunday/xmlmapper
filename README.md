@@ -202,3 +202,10 @@ delivers the whole QA toolchain as a single dev dependency.
 ## 🤝 Contributing
 
 Contributions are welcome. Please run the full `composer ci:test` quality gate before submitting a pull request, and keep changes covered by tests.
+
+## Decode XML into an object
+
+`XmlDecoder::decode($xml, MyType::class)` reads a document into a concrete
+`XmlSerializable` class. Use the same property extractors and name converter
+as for encoding. See the [decoding API](docs/API.md#decoding-xml) for supported
+types, strict validation and cases where XML loses information.
