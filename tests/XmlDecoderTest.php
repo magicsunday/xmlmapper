@@ -39,6 +39,7 @@ use Symfony\Component\PropertyInfo\PropertyInfoExtractor;
  * @link    https://github.com/magicsunday/xmlmapper/
  */
 #[CoversClass(XmlDecoder::class)]
+#[UsesClass(XmlDecodingException::class)]
 #[UsesClass(XmlEncoder::class)]
 final class XmlDecoderTest extends TestCase
 {
@@ -115,6 +116,41 @@ final class XmlDecoderTest extends TestCase
         $this->expectException(XmlDecodingException::class);
 
         $this->decoder()->decode($xml, Person::class);
+    }
+
+    /**
+     * A consumer can distinguish a bad repeated child or attribute from unparseable XML.
+     *
+     * @param string      $xml          The malformed or unmappable document
+     * @param string|null $expectedPath The failing XML location, if known
+     */
+    #[DataProvider('invalidBookLocations')]
+    public function testReportsTheFailingXmlLocation(string $xml, ?string $expectedPath): void
+    {
+        try {
+            $this->decoder()->decode($xml, Book::class);
+            self::fail('Expected the invalid document to be rejected.');
+        } catch (XmlDecodingException $error) {
+            self::assertSame($expectedPath, $error->getXmlPath());
+        }
+    }
+
+    /**
+     * Documents with invalid data at different levels of the XML tree.
+     *
+     * @return iterable<string, array{string, string|null}>
+     */
+    public static function invalidBookLocations(): iterable
+    {
+        yield 'second collection entry' => [
+            '<book><chapters><number>1</number></chapters><chapters><number>bad</number></chapters></book>',
+            '/book/chapters[2]/number',
+        ];
+        yield 'unmapped attribute of a nested object' => [
+            '<book><coAuthor extra="unknown"/></book>',
+            '/book/coAuthor/@extra',
+        ];
+        yield 'malformed root' => ['<book><author></book>', null];
     }
 
     /**

@@ -208,4 +208,4 @@ Contributions are welcome. Please run the full `composer ci:test` quality gate b
 `XmlDecoder::decode($xml, MyType::class)` reads a document into a concrete
 `XmlSerializable` class. Use the same property extractors and name converter
 as for encoding. See the [decoding API](docs/API.md#decoding-xml) for supported
-types, strict validation and cases where XML loses information.
+types, strict validation, error locations and cases where XML loses information.

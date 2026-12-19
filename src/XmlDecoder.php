@@ -33,6 +33,7 @@ use Symfony\Component\TypeInfo\Type\ObjectType;
 use Symfony\Component\TypeInfo\TypeIdentifier;
 
 use function array_key_exists;
+use function array_key_first;
 use function array_keys;
 use function count;
 use function defined;
@@ -91,12 +92,12 @@ final readonly class XmlDecoder
             $reflection = new ReflectionClass($class);
 
             if ($root->tagName !== $this->xmlName($reflection->getShortName())) {
-                throw new XmlDecodingException('The XML root does not match the requested class.');
+                throw new XmlDecodingException('The XML root does not match the requested class.', xmlPath: $root->getNodePath());
             }
 
             return $this->hydrate($root, $reflection);
         } catch (ReflectionException $error) {
-            throw new XmlDecodingException('The requested XML object cannot be constructed.', 0, $error);
+            throw new XmlDecodingException('The requested XML object cannot be constructed.', 0, $error, $root->getNodePath());
         }
     }
 
@@ -157,10 +158,11 @@ final readonly class XmlDecoder
     private function hydrate(DOMElement $element, ReflectionClass $reflection): XmlSerializable
     {
         if (!$reflection->isInstantiable() || !$reflection->implementsInterface(XmlSerializable::class)) {
-            throw new XmlDecodingException('The requested XML type must be a concrete XmlSerializable class.');
+            throw new XmlDecodingException('The requested XML type must be a concrete XmlSerializable class.', xmlPath: $element->getNodePath());
         }
 
         [$attributes, $children, $text, $hasText] = $this->fields($element);
+        $path                                     = $element->getNodePath() ?? '/';
         $hasChildElements                         = $children !== [];
         $properties                               = [];
         $values                                   = [];
@@ -193,14 +195,19 @@ final readonly class XmlDecoder
             $key = $kind === 'text' ? $kind : $kind . ':' . $name;
 
             if (isset($bindings[$key])) {
-                throw new XmlDecodingException('More than one property maps to the same XML field.');
+                throw new XmlDecodingException('More than one property maps to the same XML field.', xmlPath: $path);
             }
             $bindings[$key]            = true;
             $properties[$propertyName] = $property;
 
             if ($kind === 'attribute') {
                 if (isset($attributes[$name])) {
-                    $values[$propertyName] = $this->scalar($attributes[$name], $this->type($class, $propertyName));
+                    $fieldPath             = $path . '/@' . $name;
+                    $values[$propertyName] = $this->scalar(
+                        $attributes[$name],
+                        $this->type($class, $propertyName, $fieldPath),
+                        $fieldPath
+                    );
                     unset($attributes[$name]);
                 }
 
@@ -209,10 +216,11 @@ final readonly class XmlDecoder
 
             if ($kind === 'text') {
                 $takesText = true;
-                $type      = $this->type($class, $propertyName);
+                $fieldPath = $path . '/text()';
+                $type      = $this->type($class, $propertyName, $fieldPath);
 
                 if ($hasText && (!$hasChildElements || (trim($text) !== ''))) {
-                    $values[$propertyName] = $this->scalar($text, $type);
+                    $values[$propertyName] = $this->scalar($text, $type, $fieldPath);
                 } elseif (
                     !$hasChildElements
                     && !$type->isNullable()
@@ -226,7 +234,10 @@ final readonly class XmlDecoder
             }
 
             if (isset($children[$name])) {
-                $values[$propertyName] = $this->decodeElements($children[$name], $this->type($class, $propertyName));
+                $values[$propertyName] = $this->decodeElements(
+                    $children[$name],
+                    $this->type($class, $propertyName, $children[$name][0]->getNodePath() ?? $path)
+                );
                 unset($children[$name]);
             }
         }
@@ -236,10 +247,20 @@ final readonly class XmlDecoder
         }
 
         if (($attributes !== []) || ($children !== []) || (!$takesText && (trim($text) !== ''))) {
-            throw new XmlDecodingException('The XML object contains unmapped fields or text.');
+            $unknownAttribute = array_key_first($attributes);
+            $unknownChild     = array_key_first($children);
+            $unmappedPath     = $path . '/text()';
+
+            if ($unknownAttribute !== null) {
+                $unmappedPath = $path . '/@' . $unknownAttribute;
+            } elseif ($unknownChild !== null) {
+                $unmappedPath = $children[$unknownChild][0]->getNodePath() ?? $path;
+            }
+
+            throw new XmlDecodingException('The XML object contains unmapped fields or text.', xmlPath: $unmappedPath);
         }
 
-        return $this->instantiate($reflection, $properties, $values);
+        return $this->instantiate($reflection, $properties, $values, $path);
     }
 
     /**
@@ -254,14 +275,14 @@ final readonly class XmlDecoder
     private function fields(DOMElement $element): array
     {
         if ($element->namespaceURI !== null) {
-            throw new XmlDecodingException('Namespaced XML fields are not supported.');
+            throw new XmlDecodingException('Namespaced XML fields are not supported.', xmlPath: $element->getNodePath());
         }
 
         $attributes = [];
 
         foreach ($element->attributes as $attribute) {
             if ($attribute->namespaceURI !== null) {
-                throw new XmlDecodingException('Namespaced XML fields are not supported.');
+                throw new XmlDecodingException('Namespaced XML fields are not supported.', xmlPath: $attribute->getNodePath());
             }
             $attributes[$attribute->name] = $attribute->value;
         }
@@ -320,17 +341,18 @@ final readonly class XmlDecoder
      *
      * @param class-string $class    The owning class
      * @param string       $property The property being decoded
+     * @param string       $path     The XML location
      *
      * @return Type<mixed>
      *
      * @throws XmlDecodingException When no type can be determined
      */
-    private function type(string $class, string $property): Type
+    private function type(string $class, string $property, string $path): Type
     {
         $type = $this->extractor->getType($class, $property);
 
         if (!$type instanceof Type) {
-            throw new XmlDecodingException('XML fields require a known property type.');
+            throw new XmlDecodingException('XML fields require a known property type.', xmlPath: $path);
         }
 
         return $type;
@@ -358,7 +380,7 @@ final readonly class XmlDecoder
                 !$type->isIdentifiedBy(TypeIdentifier::ARRAY)
                 && !$type->isIdentifiedBy(TypeIdentifier::ITERABLE)
             ) {
-                throw new XmlDecodingException('XML collections must be array or iterable values.');
+                throw new XmlDecodingException('XML collections must be array or iterable values.', xmlPath: $elements[0]->getNodePath());
             }
 
             $entryType = $type->getCollectionValueType();
@@ -372,7 +394,7 @@ final readonly class XmlDecoder
         }
 
         if (count($elements) !== 1) {
-            throw new XmlDecodingException('A non-collection property appears more than once.');
+            throw new XmlDecodingException('A non-collection property appears more than once.', xmlPath: $elements[1]->getNodePath());
         }
 
         return $this->decodeElement($elements[0], $type);
@@ -399,7 +421,7 @@ final readonly class XmlDecoder
             $class = $type->getClassName();
 
             if (!is_a($class, XmlSerializable::class, true)) {
-                throw new XmlDecodingException('A nested XML object must implement XmlSerializable.');
+                throw new XmlDecodingException('A nested XML object must implement XmlSerializable.', xmlPath: $element->getNodePath());
             }
 
             return $this->hydrate($element, new ReflectionClass($class));
@@ -408,10 +430,10 @@ final readonly class XmlDecoder
         [$attributes, $children, $text] = $this->fields($element);
 
         if (($attributes !== []) || ($children !== [])) {
-            throw new XmlDecodingException('A scalar XML field contains attributes or nested elements.');
+            throw new XmlDecodingException('A scalar XML field contains attributes or nested elements.', xmlPath: $element->getNodePath());
         }
 
-        return $this->scalar($text, $type);
+        return $this->scalar($text, $type, $element->getNodePath() ?? '/');
     }
 
     /**
@@ -419,29 +441,30 @@ final readonly class XmlDecoder
      *
      * @param string      $text The scalar text
      * @param Type<mixed> $type The expected scalar type
+     * @param string      $path The XML location
      *
      * @throws XmlDecodingException When the target is unsupported or the text is invalid
      */
-    private function scalar(string $text, Type $type): string|int|float|bool
+    private function scalar(string $text, Type $type, string $path): string|int|float|bool
     {
         if ($type instanceof NullableType) {
             $type = $type->getWrappedType();
         }
 
         if (!$type instanceof BuiltinType) {
-            throw new XmlDecodingException('XML values need a supported, unambiguous scalar type.');
+            throw new XmlDecodingException('XML values need a supported, unambiguous scalar type.', xmlPath: $path);
         }
 
         return match ($type->getTypeIdentifier()) {
             TypeIdentifier::STRING => $text,
-            TypeIdentifier::INT    => $this->integer($text),
-            TypeIdentifier::FLOAT  => $this->floatingPoint($text),
+            TypeIdentifier::INT    => $this->integer($text, $path),
+            TypeIdentifier::FLOAT  => $this->floatingPoint($text, $path),
             TypeIdentifier::BOOL   => match ($text) {
                 '0', 'false' => false,
                 '1', 'true'  => true,
-                default      => throw new XmlDecodingException('Invalid XML boolean value.'),
+                default      => throw new XmlDecodingException('Invalid XML boolean value.', xmlPath: $path),
             },
-            default => throw new XmlDecodingException('Unsupported XML scalar type.'),
+            default => throw new XmlDecodingException('Unsupported XML scalar type.', xmlPath: $path),
         };
     }
 
@@ -449,15 +472,16 @@ final readonly class XmlDecoder
      * Read a decimal integer within PHP's integer range.
      *
      * @param string $text The candidate integer text
+     * @param string $path The XML location
      *
      * @throws XmlDecodingException When the text is not an in-range integer
      */
-    private function integer(string $text): int
+    private function integer(string $text, string $path): int
     {
         $value = filter_var($text, FILTER_VALIDATE_INT);
 
         if (!is_int($value)) {
-            throw new XmlDecodingException('Invalid XML integer value.');
+            throw new XmlDecodingException('Invalid XML integer value.', xmlPath: $path);
         }
 
         return $value;
@@ -467,13 +491,14 @@ final readonly class XmlDecoder
      * Read a finite decimal floating-point value.
      *
      * @param string $text The candidate number
+     * @param string $path The XML location
      *
      * @throws XmlDecodingException When the value is invalid
      */
-    private function floatingPoint(string $text): float
+    private function floatingPoint(string $text, string $path): float
     {
         if (!is_numeric($text) || !is_finite((float) $text)) {
-            throw new XmlDecodingException('Invalid XML floating-point value.');
+            throw new XmlDecodingException('Invalid XML floating-point value.', xmlPath: $path);
         }
 
         return (float) $text;
@@ -487,14 +512,19 @@ final readonly class XmlDecoder
      * @param ReflectionClass<T>                $reflection The requested class
      * @param array<string, ReflectionProperty> $properties The mapped properties
      * @param array<string, DecodedValue>       $values     Fields decoded from the document
+     * @param string                            $path       The containing XML element
      *
      * @return T
      *
      * @throws ReflectionException  When PHP cannot instantiate the class
      * @throws XmlDecodingException When required state is missing or not writable
      */
-    private function instantiate(ReflectionClass $reflection, array $properties, array $values): XmlSerializable
-    {
+    private function instantiate(
+        ReflectionClass $reflection,
+        array $properties,
+        array $values,
+        string $path,
+    ): XmlSerializable {
         $arguments = [];
 
         foreach ($reflection->getConstructor()?->getParameters() ?? [] as $parameter) {
@@ -508,7 +538,7 @@ final readonly class XmlDecoder
                 $arguments[$name] = $values[$name];
                 unset($values[$name]);
             } elseif (!$parameter->isOptional()) {
-                throw new XmlDecodingException('A required constructor value is missing.');
+                throw new XmlDecodingException('A required constructor value is missing.', xmlPath: $path);
             }
         }
 
@@ -518,14 +548,14 @@ final readonly class XmlDecoder
             $property = $properties[$name];
 
             if ($property->isReadOnly()) {
-                throw new XmlDecodingException('A readonly XML property needs a matching constructor argument.');
+                throw new XmlDecodingException('A readonly XML property needs a matching constructor argument.', xmlPath: $path);
             }
             $property->setValue($instance, $value);
         }
 
         foreach ($properties as $property) {
             if (!$property->isInitialized($instance)) {
-                throw new XmlDecodingException('A required XML property is missing.');
+                throw new XmlDecodingException('A required XML property is missing.', xmlPath: $path);
             }
         }
 

@@ -168,3 +168,10 @@ initialized from the constructor.
 - Malformed XML and documents containing a document type declaration
   are refused. The decoder does not load external resources or perform
   entity substitution.
+
+`XmlDecodingException::getXmlPath()` returns an absolute location such as
+`/book/chapters[2]/number` or `/book/coAuthor/@extra`, using converted XML
+names rather than PHP property names. Repeated sibling elements use one-based
+indices; attributes use `@name` and direct text uses `text()`. A missing field
+is reported at its containing element. The path is `null` when the document
+could not be parsed, or when there is otherwise no reliable location.
