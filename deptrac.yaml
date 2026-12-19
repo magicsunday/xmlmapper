@@ -31,6 +31,12 @@ deptrac:
                     type: classNameRegex
                     value: '#^MagicSunday\\XmlEncoder$#'
         -
+            name: Decoder
+            collectors:
+                -
+                    type: classNameRegex
+                    value: '#^MagicSunday\\XmlDecoder$#'
+        -
             name: Marker
             collectors:
                 -
@@ -64,6 +70,11 @@ deptrac:
         Converter: ~
         Exception: ~
         Encoder:
+            - Annotation
+            - Converter
+            - Exception
+            - Marker
+        Decoder:
             - Annotation
             - Converter
             - Exception
